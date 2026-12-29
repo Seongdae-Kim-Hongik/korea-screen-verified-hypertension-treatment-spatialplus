@@ -1,15 +1,9 @@
 #!/usr/bin/env Rscript
-# 03b_Reform_INLA_SpatialPlus_Worker.R
-# Unified R-INLA Spatiotemporal Reform Engine (num.threads="1:1", safe=TRUE)
-# Runs on clean rebuilt 공용공변량_v2.csv + verified outcome panel for each rejected paper.
-# Models:
-#   M0: Null BYM2 + RW1 + iid_year (baseline phi, spatial variance, WAIC)
-#   M1: Main Adjusted BYM2 + RW1 + iid_year (clean VIF<=10 covariates, PCV spatial variance explained, district RR & exceedance)
-#   M2: Knorr-Held Space-Time Interaction (BYM2 + RW1 + region-year iid / Type I-II stability)
-#   M3: Spatial+ Deconfounded Model (Dupont et al. 2022: residualize covariates against top spatial graph eigenvectors)
-#   M4: Within-Between (Mundlak/REWB) Hybrid BYM2 Model (between-district vs within-district separation)
-#   M5: Negative-Control Exposure Falsification (fires_per10000 + hit_and_run_rate) + Pre/Post-COVID + Census-Year sensitivity
-# Supports both Count (nbinomial with offset log(E)) and KCHS Fay-Herriot (gaussian logit(SR) with known sampling precision 1/v_logit).
+# Bayesian spatial models (R-INLA) for drug-treated hypertension among health-screening
+# examinees, 229 Korean districts, 2011-2024.
+# M0 null BYM2 + RW1 + iid year; M1 covariate-adjusted; M2 district-year interaction;
+# M3 Spatial+; M4 within-between; M5 negative control; M6a-c period and census-year models.
+# Usage: Rscript run_inla_models.R <panel.csv> <graph> model_config.json <out_dir>
 
 suppressPackageStartupMessages({
   library(INLA)
@@ -137,7 +131,7 @@ for (cv in covs) {
   if (sd(wth_v, na.rm = TRUE) > 0.05) wb_terms <- c(wb_terms, w_col)
 }
 
-# Priors (PC priors per Simpson et al. 2017; tighter 0.5 scale for logit Fay-Herriot per Playbook 81fh)
+# Priors (PC priors per Simpson et al. 2017; tighter 0.5 scale for logit Fay-Herriot )
 pc_u <- ifelse(mode_type == "FH_LOGIT", 0.5, 1.0)
 bym2_prior <- list(
   prec = list(prior = "pc.prec", param = c(pc_u, 0.01)),
@@ -149,7 +143,7 @@ iid_prior <- list(prec = list(prior = "pc.prec", param = c(pc_u, 0.01)))
 fit_inla_model <- function(formula_obj, data_df, mode_t) {
   tryCatch({
     if (mode_t == "COUNT") {
-      # CRITICAL: offset(log_E) is embedded directly in formula_obj (never E = data_df$col which fails INLA NSE!)
+      # offset(log_E) is embedded directly in formula_obj (never E = data_df$col which fails INLA NSE!)
       fit <- inla(
         formula_obj,
         family = "nbinomial",
@@ -159,7 +153,7 @@ fit_inla_model <- function(formula_obj, data_df, mode_t) {
         control.inla = list(strategy = "simplified.laplace", int.strategy = "eb", stupid.search = FALSE, tolerance = 1e-4),
         verbose = FALSE
       )
-      # HARD GATE ASSERT: exp(Intercept) MUST be near 1.0 (proves offset(log_E) was genuinely applied!)
+      # Check: exp(Intercept) MUST be near 1.0 (proves offset(log_E) was genuinely applied!)
       ic_rr <- exp(fit$summary.fixed[1, "mean"])
       if (!is.finite(ic_rr) || ic_rr > 2.5 || ic_rr < 0.25) {
         stop(sprintf("OFFSET GATE FAILED: exp(Intercept)=%.4f (expected ~1.0)!", ic_rr))
@@ -167,7 +161,7 @@ fit_inla_model <- function(formula_obj, data_df, mode_t) {
       fit
     } else {
       # Exact Spatiotemporal Fay-Herriot Gaussian on logit(SR) with fixed known sampling precision 1/v_logit
-      # CRITICAL: pass unqualified column name `scale = fh_prec` so INLA evaluates it inside `data_df`!
+      # pass unqualified column name `scale = fh_prec` so INLA evaluates it inside `data_df`!
       inla(
         formula_obj,
         family = "gaussian",
